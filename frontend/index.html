@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>พยากรณ์ฝน 72 ชม. — 44 สถานี ภาคเหนือ</title>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-icon">🌧</span>
+    <div>
+      <h1>พยากรณ์ฝนล่วงหน้า 72 ชั่วโมง</h1>
+      <p class="subtitle">44 สถานี ภาคเหนือ/ตะวันตก • Google Earth Engine (GSMaP · GFS · ECMWF IFS) + Open-Meteo</p>
+    </div>
+  </div>
+  <div class="run-info" id="runInfo">กำลังโหลดข้อมูล…</div>
+</header>
+
+<div id="eeBanner" class="ee-banner hidden"></div>
+
+<main class="layout">
+  <section class="map-pane">
+    <div id="map"></div>
+
+    <div class="map-overlay legend" id="legend">
+      <div class="legend-title" id="legendTitle">ฝน (มม./3 ชม.)</div>
+      <div class="legend-bar" id="legendBar"></div>
+      <div class="legend-scale" id="legendScale"></div>
+    </div>
+
+    <div class="map-overlay layer-box">
+      <label><input type="checkbox" id="toggleRain" checked> ฝน (ดาวเทียม/พยากรณ์)</label>
+      <label class="min-select">แสดงฝน ≥
+        <select id="rainMin">
+          <option value="0.5">0.5 มม.</option>
+          <option value="2">2 มม.</option>
+          <option value="5">5 มม.</option>
+          <option value="10" selected>10 มม.</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="toggleCloud" checked> เมฆ (GFS)</label>
+      <label><input type="checkbox" id="toggleRadar"> เรดาร์ TMD ล่าสุด (RainViewer)</label>
+      <label><input type="checkbox" id="toggleTambon" checked> ขอบเขตตำบล</label>
+      <label><input type="checkbox" id="toggleLabels" checked> ชื่อสถานี</label>
+    </div>
+
+    <div class="timebar">
+      <button id="btnPlay" class="btn-play" title="เล่น/หยุด">▶</button>
+      <input type="range" id="timeSlider" min="0" max="0" value="0" step="1">
+      <div class="time-readout">
+        <span id="frameBadge" class="badge badge-obs">–</span>
+        <span id="frameTime">กำลังเตรียมเฟรมภาพ…</span>
+      </div>
+      <div class="video-btns">
+        <button id="btnGifForecast" class="btn-sm">🎬 วิดีโอพยากรณ์</button>
+        <button id="btnGifObserved" class="btn-sm">🎬 วิดีโอย้อนหลัง</button>
+      </div>
+    </div>
+  </section>
+
+  <aside class="side-pane">
+    <div class="panel" id="detailPanel">
+      <h2 id="detailTitle">เลือกสถานีจากแผนที่หรือตาราง</h2>
+      <div id="detailMeta" class="detail-meta"></div>
+      <div class="stat-cards" id="statCards"></div>
+      <div id="chartRain" class="chart"></div>
+      <div id="chartDaily" class="chart chart-sm"></div>
+      <div id="chartWind" class="chart chart-sm"></div>
+    </div>
+
+    <div class="panel">
+      <h2>สถานีทั้งหมด <span class="muted" id="stationCount"></span></h2>
+      <div class="table-wrap">
+        <table id="stationTable">
+          <thead>
+            <tr>
+              <th data-k="name">สถานี</th>
+              <th data-k="province_th">จังหวัด</th>
+              <th data-k="rain24" title="ฝนสะสม 24 ชม. ที่ผ่านมา (GSMaP)">24ชม.ผ่านมา</th>
+              <th data-k="d1">วันที่ 1</th>
+              <th data-k="d2">วันที่ 2</th>
+              <th data-k="d3">วันที่ 3</th>
+              <th data-k="total72" title="ผลรวมพยากรณ์ 72 ชม. (blend)">รวม 72ชม.</th>
+              <th data-k="prob" title="โอกาสเกิดฝนสูงสุด (Open-Meteo)">โอกาสฝน</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel sources">
+      <h2>แหล่งข้อมูล &amp; ความแม่นยำ</h2>
+      <ul id="sourceList">
+        <li><b>ฝนตรวจวัดจริง:</b> JAXA GSMaP v8 (gauge-calibrated, รายชั่วโมง, 0.1°)</li>
+        <li><b>พยากรณ์:</b> NOAA GFS 0.25° + ECMWF IFS Open Forecast (blend 50/50, ราย 3 ชม.)</li>
+        <li><b>โอกาสฝน:</b> Open-Meteo (best_match multi-model)</li>
+        <li><b>ค่าปกติ:</b> CHIRPS 1991–2020 (±10 วันรอบวันนี้)</li>
+        <li class="muted">พิกเซลข้อมูล 11–28 กม. — ค่าที่สถานีคือค่าเฉลี่ยพื้นที่ ไม่ใช่ค่าที่หัววัดพอดี</li>
+      </ul>
+    </div>
+  </aside>
+</main>
+
+<div id="gifModal" class="modal hidden">
+  <div class="modal-body">
+    <button class="modal-close" id="gifClose">✕</button>
+    <h3 id="gifTitle">วิดีโอ</h3>
+    <p id="gifStatus">กำลังเรนเดอร์บนเซิร์ฟเวอร์ Google Earth Engine… (อาจใช้เวลา 30–90 วินาที)</p>
+    <img id="gifImg" class="hidden" alt="animation">
+    <p id="gifNote" class="muted"></p>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+<script src="js/map.js"></script>
+<script src="js/animate.js"></script>
+<script src="js/charts.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
