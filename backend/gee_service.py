@@ -174,32 +174,34 @@ def ecmwf_run(align_to_ms: int | None = None):
     raise RuntimeError(f"No complete ECMWF run covering {config.FORECAST_HOURS}h found")
 
 
-def _run_image(run_ic: ee.ImageCollection, forecast_hour: int) -> ee.Image:
-    return run_ic.filter(ee.Filter.eq("forecast_hours", forecast_hour)).first()
+def _run_image(run_ic: ee.ImageCollection, forecast_hour: int, bands: list[str]) -> ee.Image:
+    filtered = run_ic.filter(ee.Filter.eq("forecast_hours", forecast_hour))
+    dummy = ee.Image.constant([0] * len(bands)).mask(0).rename(bands)
+    return ee.Image(ee.Algorithms.If(filtered.size().gt(0), filtered.first(), dummy)).select(bands)
 
 
 def gfs_precip_3h(run_ic, forecast_hour: int) -> ee.Image:
     """3-hour precipitation (mm) ending at forecast_hour, de-accumulated."""
     band = "total_precipitation_surface"
-    cur = ee.Image(_run_image(run_ic, forecast_hour)).select(band)
+    cur = _run_image(run_ic, forecast_hour, [band])
     if forecast_hour % 6 == 3:
         return cur.max(0)
-    prev = ee.Image(_run_image(run_ic, forecast_hour - 3)).select(band)
+    prev = _run_image(run_ic, forecast_hour - 3, [band])
     return cur.subtract(prev).max(0)
 
 
 def ecmwf_precip_3h(run_ic, forecast_hour: int) -> ee.Image:
     """3-hour precipitation (mm) ending at forecast_hour (tp is cumulative meters)."""
     band = "total_precipitation_sfc"
-    cur = ee.Image(_run_image(run_ic, forecast_hour)).select(band)
+    cur = _run_image(run_ic, forecast_hour, [band])
     if forecast_hour <= config.FORECAST_STEP:
         return cur.multiply(1000).max(0)
-    prev = ee.Image(_run_image(run_ic, forecast_hour - config.FORECAST_STEP)).select(band)
+    prev = _run_image(run_ic, forecast_hour - config.FORECAST_STEP, [band])
     return cur.subtract(prev).multiply(1000).max(0)
 
 
 def gfs_cloud(run_ic, forecast_hour: int) -> ee.Image:
-    return ee.Image(_run_image(run_ic, forecast_hour)).select("total_cloud_cover_entire_atmosphere")
+    return _run_image(run_ic, forecast_hour, ["total_cloud_cover_entire_atmosphere"])
 
 
 # --------------------------------------------------------------------------

@@ -15,6 +15,8 @@ import ee
 import cache
 import config
 import gee_service as gs
+import calibration
+import blend
 
 ICT = dt.timezone(dt.timedelta(hours=7))
 
@@ -101,7 +103,8 @@ def forecast_station_series(stations: list[dict], force: bool = False) -> dict:
             wind_hours = [f for f in steps if f % 6 == 0]
             wind_bands = []
             for f in wind_hours:
-                img = ee.Image(gfs_ic.filter(ee.Filter.eq("forecast_hours", f)).first())
+                bands = ["u_component_of_wind_10m_above_ground", "v_component_of_wind_10m_above_ground"]
+                img = gs._run_image(gfs_ic, f, bands)
                 wind_bands.append(img.select("u_component_of_wind_10m_above_ground")
                                   .resample("bilinear").rename(f"u{f:03d}"))
                 wind_bands.append(img.select("v_component_of_wind_10m_above_ground")
@@ -128,22 +131,41 @@ def forecast_station_series(stations: list[dict], force: bool = False) -> dict:
             gfs_wind = f_wind.result()
             ec_precip = f_ecp.result() if f_ecp else None
 
-        w = config.BLEND_WEIGHTS
         ec_hour_set = set(ec_hours)
         out_stations = {}
+        
+        # Calculate blend per station and step
         for s in stations:
             sid = s["id"]
-            gfs_series = [max(gfs_precip[sid].get(f"p{f:03d}") or 0, 0) for f in steps]
-            ec_series = ([(max(ec_precip[sid].get(f"p{f:03d}") or 0, 0)
+            
+            # Raw series
+            raw_gfs = [max(gfs_precip[sid].get(f"p{f:03d}") or 0, 0) for f in steps]
+            raw_ec = ([(max(ec_precip[sid].get(f"p{f:03d}") or 0, 0)
                            if f in ec_hour_set else None) for f in steps]
                          if ec_precip else None)
-            if ec_series:
-                blend = [w["gfs"] * g + w["ecmwf"] * e if e is not None else g
-                         for g, e in zip(gfs_series, ec_series)]
-                spread = [abs(g - e) if e is not None else 0.0
-                          for g, e in zip(gfs_series, ec_series)]
-            else:
-                blend, spread = gfs_series[:], [0.0] * len(gfs_series)
+                         
+            # Calibrated series
+            gfs_series = calibration.calibrate_series(sid, raw_gfs, config.FORECAST_STEP, "gfs", config.CALIBRATION_METHOD)
+            ec_series = calibration.calibrate_series(sid, raw_ec, config.FORECAST_STEP, "ecmwf", config.CALIBRATION_METHOD) if raw_ec else None
+
+            blend_series = []
+            spread_series = []
+            
+            for i, f in enumerate(steps):
+                g = gfs_series[i]
+                e = ec_series[i] if ec_series else None
+                
+                if e is not None:
+                    # Dynamic weight
+                    w = blend.get_dynamic_weights(sid, f)
+                    b_val = w["gfs"] * g + w["ecmwf"] * e
+                    spread = abs(g - e)
+                else:
+                    b_val = g
+                    spread = 0.0
+                    
+                blend_series.append(b_val)
+                spread_series.append(spread)
 
             clouds = [gfs_cloud[sid].get(f"c{f:03d}") for f in steps]
             wind = []
@@ -155,19 +177,21 @@ def forecast_station_series(stations: list[dict], force: bool = False) -> dict:
                 wind.append({"time": gs._iso(gfs_ct + f * 3600 * 1000),
                              "speed_ms": _round(speed, 1), "dir_deg": round(direction)})
 
-            daily = _daily_totals(times_iso, blend)
+            daily = _daily_totals(times_iso, blend_series)
             out_stations[sid] = {
+                "raw_gfs_mm3h": [_round(v) for v in raw_gfs],
+                "raw_ecmwf_mm3h": [_round(v) for v in raw_ec] if raw_ec else None,
                 "gfs_mm3h": [_round(v) for v in gfs_series],
                 "ecmwf_mm3h": [_round(v) for v in ec_series] if ec_series else None,
-                "blend_mm3h": [_round(v) for v in blend],
-                "spread_mm3h": [_round(v) for v in spread],
+                "blend_mm3h": [_round(v) for v in blend_series],
+                "spread_mm3h": [_round(v) for v in spread_series],
                 "cloud_pct": [_round(c, 0) for c in clouds],
                 "wind": wind,
-                "total72_mm": _round(sum(blend)),
+                "total72_mm": _round(sum(blend_series)),
                 "total72_gfs_mm": _round(sum(gfs_series)),
                 "total72_ecmwf_mm": (_round(sum(e for e in ec_series if e is not None))
                                      if ec_series else None),
-                "max3h_mm": _round(max(blend)),
+                "max3h_mm": _round(max(blend_series)),
                 "daily_mm": daily,
             }
 

@@ -126,3 +126,43 @@ GEE _project\
 - ภาพเมฆเป็นผลโมเดล GFS ไม่ใช่ภาพถ่าย Himawari (GEE ไม่มี Himawari) — ถ้าต้องการภาพเมฆถ่ายจริง ต้องต่อ tile จากแหล่งนอก GEE เช่น JMA/NICT
 - ลิงก์ tile/GIF ของ GEE หมดอายุใน ~2 ชม. — backend refresh cache อัตโนมัติทุก 30 นาที
 - IMERG V08 และ ECMWF AIFS ยังไม่เข้า GEE (ตรวจ 2026-07-06) — ควรเช็คซ้ำเป็นระยะ
+
+## 8) การเตรียมข้อมูลย้อนหลัง (Historical Data)
+
+ระบบมี Background Task สำหรับดึงข้อมูลย้อนหลังรายสถานี (CHIRPS, ERA5-Land, GSMaP) เพื่อนำมาประเมินความแม่นยำ (Verification) และปรับแก้ (Bias Correction) ในอนาคต ข้อมูลจะถูกบันทึกในแฟ้ม `data/historical/` แบบ JSONL
+
+**วิธีสั่ง Build:**
+สามารถเรียกผ่าน HTTP POST (เช่น ใช้ cURL หรือ Postman) ขณะที่ Server กำลังรันอยู่:
+```powershell
+curl -X POST "http://localhost:8000/api/historical/build?start_year=2024&start_month=1&end_year=2024&end_month=12"
+```
+
+**วิธีดูสถานะการ Build:**
+```powershell
+curl "http://localhost:8000/api/historical/status"
+```
+
+**วิธีดึงข้อมูลย้อนหลังรายสถานี:**
+```powershell
+# ดึงข้อมูลรายวัน
+curl "http://localhost:8000/api/historical/station/s01?freq=daily"
+
+# ดึงข้อมูลรายชั่วโมง
+curl "http://localhost:8000/api/historical/station/s01?freq=hourly"
+```
+*หมายเหตุ: งานดึงข้อมูลย้อนหลังเป็นงานที่ใช้เวลานานและมีการเรียก GEE ค่อนข้างมาก ควรหลีกเลี่ยงการสั่งดึงข้อมูลจำนวนหลายปีรวดเดียว หรือสั่งขณะที่ระบบมีคนใช้งานหนาแน่น*
+
+## 9) การทดสอบระบบ (Testing)
+
+หลังจากติดตั้งหรือแก้ไขโค้ด สามารถรันการทดสอบได้ดังนี้:
+
+**1. Unit Tests**
+```powershell
+pytest tests/
+```
+
+**2. Smoke Test (ต้องเปิด Server ทิ้งไว้)**
+รันสคริปต์เพื่อเช็คว่า API หลักทั้งหมดทำงานได้ปกติ:
+```powershell
+python scripts/smoke_test.py
+```

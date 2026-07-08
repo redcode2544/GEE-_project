@@ -51,6 +51,11 @@ OBSERVED_HOURS = 24
 # Multi-model blend weights (per research: ECMWF IFS generally highest skill).
 # Keys must match the model keys produced by gee_stats.forecast_stations().
 BLEND_WEIGHTS = {"ecmwf": 0.5, "gfs": 0.5}
+DYNAMIC_BLEND_ENABLED = True
+
+# Bias Correction
+ENABLE_BIAS_CORRECTION = True
+CALIBRATION_METHOD = "hybrid"
 
 # --- Visualization --------------------------------------------------------
 # Rain palette (mm per 3h for forecast frames, mm/hr for observed frames)

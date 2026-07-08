@@ -19,9 +19,15 @@ from fastapi.staticfiles import StaticFiles
 
 import cache
 import config
+import forecast_archive
 import gee_service as gs
 import gee_stats
+import historical
+import nowcast
 import openmeteo
+import probability
+import verification
+import weathernext
 
 
 @asynccontextmanager
@@ -96,18 +102,28 @@ def stations_summary():
         row["observed"] = (obs or {}).get("stations", {}).get(sid)
         row["normal_daily_mm"] = ((clim or {}).get("stations", {})
                                   .get(sid, {}) or {}).get("normal_daily_mm")
+                                  
+        om_prob = (om["stations"].get(sid) or {}).get("prob_max_pct")
+        
         fc_st = (fc or {}).get("stations", {}).get(sid)
         if fc_st:
+            # Apply Nowcast
+            fc_st["blend_mm3h"] = nowcast.apply_nowcast(sid, fc_st["blend_mm3h"], fc.get("step_hours", 3), STATIONS, obs)
+            
+            # Add probability risk
+            fc_st = probability.add_probability_to_series(fc_st, om_prob)
             row["forecast"] = {
                 "total72_mm": fc_st["total72_mm"],
                 "total72_gfs_mm": fc_st["total72_gfs_mm"],
                 "total72_ecmwf_mm": fc_st["total72_ecmwf_mm"],
                 "max3h_mm": fc_st["max3h_mm"],
                 "daily_mm": fc_st["daily_mm"],
+                "max_risk_level": fc_st.get("max_risk_level", "low")
             }
         else:
             row["forecast"] = None
-        row["prob_max_pct"] = (om["stations"].get(sid) or {}).get("prob_max_pct")
+            
+        row["prob_max_pct"] = om_prob
         rows.append(row)
 
     return {
@@ -131,11 +147,22 @@ def station_series(sid: str):
     if gs.init_ee():
         try:
             fc = gee_stats.forecast_station_series(STATIONS)
+            obs = gee_stats.observed_station_stats(STATIONS)
+            
+            st_fc = fc["stations"][sid]
+            
+            # Apply Nowcast
+            st_fc["blend_mm3h"] = nowcast.apply_nowcast(sid, st_fc["blend_mm3h"], fc["step_hours"], STATIONS, obs)
+            
+            # Add probability
+            om_prob = (out["openmeteo"] or {}).get("prob_max_pct") if out.get("openmeteo") else None
+            st_fc = probability.add_probability_to_series(st_fc, om_prob)
+            
             out["gee"] = {
                 "times": fc["times"], "step_hours": fc["step_hours"],
                 "gfs_run": fc["gfs_run"], "ecmwf_run": fc["ecmwf_run"],
                 "blend_weights": fc["blend_weights"],
-                **fc["stations"][sid],
+                **st_fc,
             }
         except Exception as exc:  # noqa: BLE001
             out["gee_error"] = str(exc)
@@ -192,6 +219,101 @@ def radar():
 
 
 # --------------------------------------------------------------------------
+# Historical Data Builder
+# --------------------------------------------------------------------------
+
+@app.post("/api/historical/build")
+def build_historical(start_year: int = 2020, start_month: int = 1, end_year: int = 2026, end_month: int = 12):
+    """Start background task to build historical data."""
+    require_ee()
+    started = historical.start_build(STATIONS, start_year, start_month, end_year, end_month)
+    if not started:
+        raise HTTPException(status_code=409, detail="Build already running")
+    return {"ok": True, "message": "Background build started"}
+
+
+@app.get("/api/historical/status")
+def historical_status():
+    """Get status of the historical data builder."""
+    return historical.get_status()
+
+
+@app.get("/api/historical/station/{sid}")
+def historical_station(sid: str, freq: str = "daily"):
+    """Get historical data for a specific station (freq: daily or hourly)."""
+    data = historical.get_station_data(sid, freq)
+    if not data:
+        raise HTTPException(status_code=404, detail="No historical data found for this station/freq")
+    return {"station_id": sid, "freq": freq, "count": len(data), "data": data}
+
+
+# --------------------------------------------------------------------------
+# Forecast Archive
+# --------------------------------------------------------------------------
+
+@app.get("/api/archive/latest")
+def archive_latest(limit: int = 10):
+    """List the most recent forecast archives."""
+    return {"latest": forecast_archive.get_latest_archives(limit)}
+
+@app.get("/api/archive/status")
+def archive_status():
+    """Get status of the forecast archive directory."""
+    files = forecast_archive.get_latest_archives(limit=1000)
+    return {
+        "total_archives": len(files),
+        "latest": files[0] if files else None,
+        "archive_dir": str(forecast_archive.ARCHIVE_DIR)
+    }
+
+# --------------------------------------------------------------------------
+# Verification
+# --------------------------------------------------------------------------
+
+@app.get("/api/verification/summary")
+def verification_summary():
+    """Get overall verification metrics."""
+    return verification.get_metrics()
+
+@app.get("/api/verification/station/{sid}")
+def verification_station(sid: str):
+    """Get verification metrics for a specific station."""
+    metrics = verification.get_metrics()
+    st_metrics = metrics.get("stations", {}).get(sid)
+    if not st_metrics:
+        raise HTTPException(status_code=404, detail="No verification metrics for this station")
+    return {"station_id": sid, "metrics": st_metrics}
+
+@app.get("/api/verification/model-skill")
+def verification_model_skill():
+    """Get aggregated model skill (e.g. for dynamic weights)."""
+    # Simply returning the metrics for now, UI can aggregate
+    return verification.get_metrics()
+
+# --------------------------------------------------------------------------
+# Calibration & Blend
+# --------------------------------------------------------------------------
+
+@app.get("/api/calibration/status")
+def calibration_status():
+    return {
+        "enabled": config.ENABLE_BIAS_CORRECTION,
+        "method": config.CALIBRATION_METHOD
+    }
+
+@app.get("/api/blend/weights")
+def blend_weights():
+    return {
+        "dynamic_enabled": config.DYNAMIC_BLEND_ENABLED,
+        "default_weights": config.BLEND_WEIGHTS
+    }
+
+@app.get("/api/models/status")
+def models_status():
+    return weathernext.get_status()
+
+
+# --------------------------------------------------------------------------
 # Cache warmer: refresh heavy GEE/Open-Meteo results shortly BEFORE the 30-min
 # TTL expires, so interactive requests always hit a warm cache. First run also
 # pre-computes everything right after startup.
@@ -202,9 +324,10 @@ WARM_INTERVAL = config.TTL_FRAMES - 5 * 60  # refresh 5 min before expiry
 def _warm_once(force: bool):
     if gs.init_ee():
         with ThreadPoolExecutor(max_workers=4) as pool:
+            f_fc = pool.submit(_safe, lambda: gee_stats.forecast_station_series(STATIONS, force=force))
             jobs = [
                 pool.submit(_safe, lambda: gee_stats.observed_station_stats(STATIONS, force=force)),
-                pool.submit(_safe, lambda: gee_stats.forecast_station_series(STATIONS, force=force)),
+                f_fc,
                 pool.submit(_safe, lambda: gee_stats.climatology(STATIONS)),
                 pool.submit(_safe, lambda: gs.observed_frames(
                     min_mm=config.DEFAULT_RAIN_MIN_MM, force=force)),
@@ -216,6 +339,16 @@ def _warm_once(force: bool):
                 _, err = j.result()
                 if err:
                     print(f"[warmup] {err}")
+            
+            # Archive forecast if successful
+            fc_data, err = f_fc.result()
+            if fc_data and not err:
+                try:
+                    if forecast_archive.save_snapshot(fc_data):
+                        print("[archive] Saved new forecast snapshot")
+                except Exception as e:
+                    print(f"[archive] Failed to save snapshot: {e}")
+                    
     _safe(lambda: openmeteo.fetch_all(STATIONS, force=force))
 
 

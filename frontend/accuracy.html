@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Accuracy Dashboard — พยากรณ์ฝน 72 ชม.</title>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/app.css">
+<style>
+  body { padding: 20px; background: #0b1220; color: #e2e8f0; }
+  .dashboard { max-width: 1200px; margin: 0 auto; }
+  .card { background: #1e293b; padding: 20px; border-radius: 8px; margin-bottom: 20px; }
+  h1 { margin-top: 0; color: #38bdf8; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+  th, td { padding: 10px; text-align: left; border-bottom: 1px solid #334155; }
+  th { color: #94a3b8; }
+  .metric-val { font-size: 24px; font-weight: bold; color: #fff; }
+</style>
+</head>
+<body>
+<div class="dashboard">
+  <h1>📊 Accuracy Dashboard (แดชบอร์ดความแม่นยำ)</h1>
+  <p><a href="index.html" style="color: #38bdf8; text-decoration: none;">← กลับไปหน้าแผนที่หลัก</a></p>
+  
+  <div class="card" id="summaryCard">
+    <h2>ภาพรวมโมเดล (Model Overview)</h2>
+    <p>กำลังโหลดข้อมูลการประเมิน...</p>
+  </div>
+  
+  <div class="card">
+    <h2>ตารางความแม่นยำรายสถานี (Station Skill)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>สถานี</th>
+          <th>MAE (GFS)</th>
+          <th>MAE (ECMWF)</th>
+          <th>Bias (GFS)</th>
+          <th>Bias (ECMWF)</th>
+          <th>น้ำหนัก Dynamic</th>
+        </tr>
+      </thead>
+      <tbody id="stationTableBody">
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+async function loadDashboard() {
+  try {
+    const res = await fetch('/api/verification/summary');
+    const data = await res.json();
+    const stations = data.stations || {};
+    
+    // Aggregation
+    let sumMaeGfs = 0, sumMaeEc = 0;
+    let sumBiasGfs = 0, sumBiasEc = 0;
+    let countGfs = 0, countEc = 0;
+    
+    let tbody = '';
+    
+    for (const [sid, leads] of Object.entries(stations)) {
+      let sMaeG = 0, sMaeE = 0, sBiasG = 0, sBiasE = 0, cG = 0, cE = 0;
+      
+      for (const [lead, m] of Object.entries(leads)) {
+        if (m.gfs && m.gfs.n > 0) {
+          sMaeG += m.gfs.mae * m.gfs.n;
+          sBiasG += m.gfs.bias * m.gfs.n;
+          cG += m.gfs.n;
+        }
+        if (m.ecmwf && m.ecmwf.n > 0) {
+          sMaeE += m.ecmwf.mae * m.ecmwf.n;
+          sBiasE += m.ecmwf.bias * m.ecmwf.n;
+          cE += m.ecmwf.n;
+        }
+      }
+      
+      let stMaeG = cG > 0 ? (sMaeG / cG).toFixed(2) : '-';
+      let stMaeE = cE > 0 ? (sMaeE / cE).toFixed(2) : '-';
+      let stBiasG = cG > 0 ? (sBiasG / cG).toFixed(2) : '-';
+      let stBiasE = cE > 0 ? (sBiasE / cE).toFixed(2) : '-';
+      
+      // Approximate dynamic weight calculation for display
+      let wGfs = 0.5, wEc = 0.5;
+      if (cG > 10 && cE > 10) {
+          let g = parseFloat(stMaeG) + 0.001;
+          let e = parseFloat(stMaeE) + 0.001;
+          wGfs = Math.max(0.15, Math.min(0.85, (1/g) / ((1/g) + (1/e))));
+          wEc = 1.0 - wGfs;
+      }
+      
+      tbody += `<tr>
+        <td>${sid}</td>
+        <td>${stMaeG}</td>
+        <td>${stMaeE}</td>
+        <td>${stBiasG}</td>
+        <td>${stBiasE}</td>
+        <td>GFS ${Math.round(wGfs*100)}% / EC ${Math.round(wEc*100)}%</td>
+      </tr>`;
+      
+      sumMaeGfs += sMaeG; countGfs += cG;
+      sumMaeEc += sMaeE; countEc += cE;
+      sumBiasGfs += sBiasG;
+      sumBiasEc += sBiasE;
+    }
+    
+    document.getElementById('stationTableBody').innerHTML = tbody;
+    
+    let html = `<div class="grid">`;
+    html += `<div><h3>Mean Absolute Error (MAE)</h3>
+             <p>GFS: <span class="metric-val">${countGfs ? (sumMaeGfs/countGfs).toFixed(2) : '-'}</span> มม.</p>
+             <p>ECMWF: <span class="metric-val">${countEc ? (sumMaeEc/countEc).toFixed(2) : '-'}</span> มม.</p></div>`;
+    html += `<div><h3>Mean Bias (Over/Under forecast)</h3>
+             <p>GFS: <span class="metric-val">${countGfs ? (sumBiasGfs/countGfs).toFixed(2) : '-'}</span> มม.</p>
+             <p>ECMWF: <span class="metric-val">${countEc ? (sumBiasEc/countEc).toFixed(2) : '-'}</span> มม.</p></div>`;
+    html += `<div><h3>Sample Size</h3>
+             <p>GFS: ${countGfs} records</p>
+             <p>ECMWF: ${countEc} records</p></div>`;
+    html += `</div>`;
+    
+    document.getElementById('summaryCard').innerHTML += html;
+    document.querySelector('#summaryCard p').style.display = 'none';
+    
+  } catch (err) {
+    document.getElementById('summaryCard').innerHTML = `<p style="color:red">Error loading metrics: ${err.message}</p>`;
+  }
+}
+
+loadDashboard();
+</script>
+</body>
+</html>
